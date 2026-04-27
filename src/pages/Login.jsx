@@ -30,11 +30,12 @@ export default function Login() {
     if (user && user.password === password) {
       const role = user.role;
 
-      // ✅ Store role for ProtectedRoute checks
+      // ✅ Store role and userId for ProtectedRoute checks
       localStorage.setItem("role", role);
+      localStorage.setItem("userId", userId);
 
       if (role === "user") {
-        navigate("/order");
+        navigate("/order-status");
       } else if (role === "manager") {
         navigate("/dashboard");
       } else {

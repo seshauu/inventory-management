@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { products } from "../data/products";
+// Products now loaded dynamically from localStorage (uploaded via Product Excel Upload)
 import * as XLSX from "xlsx";
 import { useNavigate } from "react-router-dom";
 import "../styles/stock.css";
@@ -7,82 +7,79 @@ import "../styles/stock.css";
 export default function Stock() {
   const navigate = useNavigate();
   const [stockData, setStockData] = useState([]);
+  const [products, setProducts] = useState([]); // Dynamic products from Excel upload
   const [searchTerm, setSearchTerm] = useState("");
   const [showPopup, setShowPopup] = useState(false);
   const [scanPartNumber, setScanPartNumber] = useState("");
   const [scanQuantity, setScanQuantity] = useState("");
 
-  // Load stock data from localStorage (changed from sessionStorage)
-  const loadStockData = () => {
-    console.log("📊 Loading stock data...");
-    
-    // First, try to get saved stock data
-    const savedStock = localStorage.getItem("savedStockData");
-    if (savedStock) {
-      try {
-        const parsed = JSON.parse(savedStock);
-        console.log("✅ Loaded saved stock data:", parsed.length, "items");
-        setStockData(parsed);
-        return;
-      } catch (err) {
-        console.error("Error parsing saved stock:", err);
+  useEffect(() => {
+    console.log("📊 Stock Management Component Mounted");
+  }, []);
+
+  // Load stock data from database (products already have stock info)
+  const loadStockData = async () => {
+    console.log("📊 Loading stock data from database...");
+
+    try {
+      // Fetch products from backend API (products table has stock data)
+      const response = await fetch("/api/products");
+      if (response.ok) {
+        const loadedProducts = await response.json();
+        setProducts(loadedProducts);
+        console.log("📦 Products loaded from database:", loadedProducts.length, "items");
+
+        // Convert products to stock data format for display
+        if (loadedProducts.length > 0) {
+          const stockData = loadedProducts.map(p => ({
+            partNumber: p.partNumber,
+            productName: p.description,
+            currentStock: Number(p.currentStock) || 0
+          }));
+
+          console.log("✅ Stock data ready:", stockData.length, "items");
+          setStockData(stockData);
+        } else {
+          console.log("ℹ️ No products found in database. Please upload Product Excel first.");
+          setStockData([]);
+        }
+      } else {
+        throw new Error("API not available");
       }
-    }
+    } catch (apiErr) {
+      console.error("❌ Failed to load from database:", apiErr);
 
-    // If no saved stock, try to load from uploaded Excel
-    const uploadedExcel = localStorage.getItem("uploadedExcel");
-    if (uploadedExcel) {
-      try {
-        const excelData = JSON.parse(uploadedExcel);
-        console.log("📂 Processing uploaded Excel data:", excelData.length, "rows");
-        
-        // Get all product part numbers for matching
-        const productPartNumbers = products.map((p) => p.partNumber.trim().toLowerCase());
-        
-        const matched = excelData
-          .map((row) => {
-            // Get part number from Material column
-            const partNum = (row["Material"] || row["material"] || "").toString().trim();
-            if (!partNum) return null;
+      // Fallback to localStorage if database unavailable
+      const savedProducts = localStorage.getItem("uploadedProducts");
+      const savedStockRaw = localStorage.getItem("savedStockData");
 
-            // Check if this product exists in products.js
-            const normalizedPartNum = partNum.toLowerCase();
-            if (!productPartNumbers.includes(normalizedPartNum)) {
-              return null; // Skip products not in products.js
-            }
+      if (savedProducts) {
+        try {
+          const loadedProducts = JSON.parse(savedProducts);
+          const savedStock = savedStockRaw ? JSON.parse(savedStockRaw) : [];
 
-            // Find the product to get description
-            const product = products.find(
-              (p) => p.partNumber.trim().toLowerCase() === normalizedPartNum
-            );
+          setProducts(loadedProducts);
+          console.log("📦 Products loaded from localStorage:", loadedProducts.length, "items");
 
-            const productName = product 
-              ? product.description 
-              : (row["Material Description"] || row["Description"] || "Unknown Product");
-
-            const currentStock = Number(
-              row["Unrestricted"] || 
-              row["unrestricted"] || 
-              row["Unrestricted Stock"] ||
-              0
-            );
-
-            return { 
-              partNumber: partNum, 
-              productName, 
-              currentStock 
+          const stockData = loadedProducts.map(p => {
+            // Find stock level from saved stock data if available
+            const stockMatch = savedStock.find(s => s.partNumber === p.partNumber);
+            return {
+              partNumber: p.partNumber,
+              productName: p.description,
+              currentStock: stockMatch ? Number(stockMatch.currentStock) || 0 : (Number(p.currentStock) || 0)
             };
-          })
-          .filter((item) => item !== null);
+          });
 
-        console.log("✅ Matched products from Excel:", matched.length);
-        setStockData(matched);
-        localStorage.setItem("savedStockData", JSON.stringify(matched));
-      } catch (err) {
-        console.error("Error parsing uploadedExcel:", err);
+          setStockData(stockData);
+        } catch (err) {
+          console.error("Error parsing localStorage data:", err);
+          setStockData([]);
+        }
+      } else {
+        console.log("⚠️ No products found. Please upload Product Excel first.");
+        setStockData([]);
       }
-    } else {
-      console.log("ℹ️ No stock data found");
     }
   };
 
@@ -97,7 +94,7 @@ export default function Stock() {
       console.log("🔄 Stock update event received, reloading data");
       loadStockData();
     };
-    
+
     window.addEventListener("stockUpdated", handleStockUpdate);
     return () => window.removeEventListener("stockUpdated", handleStockUpdate);
   }, []);
@@ -110,24 +107,16 @@ export default function Stock() {
         loadStockData();
       }
     };
-    
+
     window.addEventListener("storage", handleStorageChange);
     return () => window.removeEventListener("storage", handleStorageChange);
   }, []);
 
-  // Save stock data whenever it changes
-  useEffect(() => {
-    if (stockData.length > 0) {
-      console.log("💾 Saving stock data to localStorage:", stockData.length, "items");
-      localStorage.setItem("savedStockData", JSON.stringify(stockData));
-    }
-  }, [stockData]);
-
   // Filter stock table
   const filteredData = stockData.filter(
     (item) =>
-      item.partNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      item.productName.toLowerCase().includes(searchTerm.toLowerCase())
+      (item.partNumber || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (item.productName || "").toLowerCase().includes(searchTerm.toLowerCase())
   );
 
   // Handle scanning/updating stock
@@ -146,10 +135,10 @@ export default function Stock() {
     console.log("📦 Scanning product:", scanPartNumber, "Quantity:", quantityNum);
 
     let updatedStock = [...stockData];
-    const normalizedScanPart = scanPartNumber.trim().toLowerCase();
-    
+    const normalizedScanPart = (scanPartNumber || "").trim().toLowerCase();
+
     const index = updatedStock.findIndex(
-      (item) => item.partNumber.toLowerCase() === normalizedScanPart
+      (item) => (item.partNumber || "").toLowerCase() === normalizedScanPart
     );
 
     if (index !== -1) {
@@ -160,7 +149,7 @@ export default function Stock() {
     } else {
       // New product, check if it exists in products.js
       const product = products.find(
-        (p) => p.partNumber.trim().toLowerCase() === normalizedScanPart
+        (p) => (p.partNumber || "").trim().toLowerCase() === normalizedScanPart
       );
 
       if (!product) {
@@ -178,7 +167,7 @@ export default function Stock() {
     }
 
     setStockData(updatedStock);
-    
+
     setShowPopup(false);
     setScanPartNumber("");
     setScanQuantity("");
@@ -193,7 +182,7 @@ export default function Stock() {
 
     const exportData = stockData.map((item) => {
       const product = products.find(
-        (p) => p.partNumber.toLowerCase() === item.partNumber.toLowerCase()
+        (p) => (p.partNumber || "").toLowerCase() === (item.partNumber || "").toLowerCase()
       );
       return {
         "Part Number": item.partNumber,
@@ -213,7 +202,7 @@ export default function Stock() {
     const today = new Date();
     const dateStr = today.toISOString().split("T")[0];
     XLSX.writeFile(wb, `Stock_Report_${dateStr}.xlsx`);
-    
+
     console.log("📥 Stock report downloaded");
   };
 
@@ -251,16 +240,21 @@ export default function Stock() {
         </div>
 
         {stockData.length === 0 && (
-          <div style={{ 
-            textAlign: "center", 
-            padding: "20px", 
-            backgroundColor: "#fff3cd", 
+          <div style={{
+            textAlign: "center",
+            padding: "20px",
+            backgroundColor: "#fff3cd",
             margin: "20px",
             borderRadius: "5px",
             border: "1px solid #ffc107"
           }}>
-            <p style={{ margin: 0, fontSize: "16px" }}>
-              ⚠️ No stock data available. Please upload an Excel file in the Dashboard first.
+            <p style={{ margin: 0, fontSize: "16px", fontWeight: "bold" }}>
+              ⚠️ No products found!
+            </p>
+            <p style={{ margin: "10px 0 0 0", fontSize: "14px" }}>
+              Please go to Dashboard and:<br />
+              1️⃣ Upload <strong>Product Excel</strong> (product catalog)<br />
+              2️⃣ Upload <strong>Stock Excel</strong> (SAP unrestricted stock data)
             </p>
           </div>
         )}
@@ -281,10 +275,10 @@ export default function Stock() {
                     <td>{item.partNumber}</td>
                     <td>{item.productName}</td>
                     <td>
-                      <span style={{ 
+                      <span style={{
                         fontWeight: "bold",
-                        color: item.currentStock <= 0 ? "red" : 
-                               item.currentStock < 10 ? "orange" : "green"
+                        color: item.currentStock <= 0 ? "red" :
+                          item.currentStock < 10 ? "orange" : "green"
                       }}>
                         {item.currentStock}
                       </span>

@@ -4,6 +4,7 @@ import Login from "./pages/Login";
 import OrderPage from "./pages/OrderPage";
 import Dashboard from "./pages/Dashboard";
 import Stock from "./pages/stock"; // 📦 Import stock page
+import OrderStatus from "./pages/OrderStatus";
 
 // ✅ Wrapper to protect routes based on stored role
 function ProtectedRoute({ children, allowedRoles }) {
@@ -20,6 +21,16 @@ export default function App() {
       <Routes>
         {/* Login page */}
         <Route path="/" element={<Login />} />
+
+        {/* User order status page (Entry point for users) */}
+        <Route
+          path="/order-status"
+          element={
+            <ProtectedRoute allowedRoles={["user"]}>
+              <OrderStatus />
+            </ProtectedRoute>
+          }
+        />
 
         {/* User order page */}
         <Route

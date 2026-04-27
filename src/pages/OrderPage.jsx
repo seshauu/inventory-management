@@ -1,15 +1,17 @@
 import React, { useState, useEffect } from "react";
+import { useNavigate } from "react-router-dom";
 import "../styles/order.css";
-import { products } from "../data/products";
+// Products now loaded dynamically from localStorage (uploaded via Product Excel Upload)
 
 export default function OrderPage() {
+  const navigate = useNavigate();
   const [cart, setCart] = useState([]);
   const [step, setStep] = useState(0);
   const [userDetails, setUserDetails] = useState({
     name: "",
-    empId: "",
+    empId: localStorage.getItem("empId") || "",
     dept: "VPP",
-    shop: "Trim & Chassis",
+    shop: "",
     zone: "",
     group: "",
     date: "",
@@ -31,39 +33,74 @@ export default function OrderPage() {
   const [stockData, setStockData] = useState([]);
   const [costData, setCostData] = useState([]);
 
-  // Load stock and cost data from localStorage
+  // State for products - loaded from Product Excel Upload
+  const [products, setProducts] = useState([]);
+
+  // Load products from backend API, stock and cost data from localStorage
   useEffect(() => {
-    const loadStockAndCostData = () => {
+    const loadAllData = async () => {
       try {
+        // Load products from backend API
+        try {
+          const response = await fetch("/api/products");
+          if (response.ok) {
+            const productsData = await response.json();
+            setProducts(productsData);
+            console.log("📦 Products loaded from database:", productsData.length, "items");
+          } else {
+            throw new Error("API response not ok");
+          }
+        } catch (apiErr) {
+          // Fallback to localStorage if API fails
+          console.log("⚠️ Backend not available, trying localStorage...");
+          const savedProducts = localStorage.getItem("uploadedProducts");
+          if (savedProducts) {
+            setProducts(JSON.parse(savedProducts));
+            console.log("📦 Products loaded from localStorage:", JSON.parse(savedProducts).length, "items");
+          } else {
+            console.log("⚠️ No products available. Please upload Product Excel from Dashboard.");
+            setProducts([]);
+          }
+        }
+
+        // Load stock data from Upload Excel (SAP)
         const savedStockData = localStorage.getItem("savedStockData");
-        const savedCostData = localStorage.getItem("costData");
-        
         if (savedStockData) {
           setStockData(JSON.parse(savedStockData));
           console.log("📊 Stock data loaded:", JSON.parse(savedStockData).length, "items");
         }
-        
+
+        // Load cost data
+        const savedCostData = localStorage.getItem("costData");
         if (savedCostData) {
           setCostData(JSON.parse(savedCostData));
           console.log("💰 Cost data loaded:", JSON.parse(savedCostData).length, "items");
         }
       } catch (err) {
-        console.error("❌ Error loading stock/cost data:", err);
+        console.error("❌ Error loading data:", err);
       }
     };
 
-    loadStockAndCostData();
+    loadAllData();
 
     // Listen for stock updates from dashboard
     const handleStockUpdate = () => {
       console.log("🔄 Stock updated, reloading...");
-      loadStockAndCostData();
+      loadAllData();
+    };
+
+    // Listen for product updates from dashboard
+    const handleProductsUpdate = () => {
+      console.log("🔄 Products updated, reloading...");
+      loadAllData();
     };
 
     window.addEventListener('stockUpdated', handleStockUpdate);
-    
+    window.addEventListener('productsUpdated', handleProductsUpdate);
+
     return () => {
       window.removeEventListener('stockUpdated', handleStockUpdate);
+      window.removeEventListener('productsUpdated', handleProductsUpdate);
     };
   }, []);
 
@@ -76,18 +113,40 @@ export default function OrderPage() {
 
   // Helper function to get current stock for a product
   const getCurrentStock = (partNumber) => {
+    // 1. Try to get stock from the products array (fetched from database)
+    const product = products.find(
+      (p) => p.partNumber && p.partNumber.toLowerCase() === partNumber.toLowerCase()
+    );
+
+    // If product has currentStock property (from database), use it
+    if (product && product.currentStock !== undefined) {
+      return Number(product.currentStock) || 0;
+    }
+
+    // 2. Fallback to stockData state (from localStorage)
     const stockItem = stockData.find(
       (item) => item.partNumber.toLowerCase() === partNumber.toLowerCase()
     );
-    return stockItem ? stockItem.currentStock : 0;
+    return stockItem ? Number(stockItem.currentStock) || 0 : 0;
   };
 
   // Helper function to get cost per unit for a product
   const getCostPerUnit = (partNumber) => {
+    // 1. Try to get price from the products array (fetched from database)
+    const product = products.find(
+      (p) => p.partNumber && p.partNumber.toLowerCase() === partNumber.toLowerCase()
+    );
+
+    // If product has unitPrice property (from database), use it
+    if (product && product.unitPrice !== undefined) {
+      return Number(product.unitPrice) || 0;
+    }
+
+    // 2. Fallback to costData state (from localStorage)
     const costItem = costData.find(
       (item) => item.partNumber.toLowerCase() === partNumber.toLowerCase()
     );
-    return costItem ? costItem.costPerUnit : 0;
+    return costItem ? Number(costItem.costPerUnit) || 0 : 0;
   };
 
   // Helper function to check if product is in stock
@@ -107,28 +166,18 @@ export default function OrderPage() {
   };
 
   const addToCart = (product) => {
-    // Check stock before adding
-    if (!isInStock(product.partNumber, product.quantity)) {
-      alert(`⚠️ Out of Stock! Only ${getCurrentStock(product.partNumber)} units available for ${product.partNumber}`);
-      return;
-    }
-
     const existing = cart.find(
       (item) =>
         item.id === product.id &&
         item.partNumber.toLowerCase() === product.partNumber.toLowerCase()
     );
-    
+
     if (existing) {
       const newQty = existing.quantity + product.quantity;
-      if (!isInStock(product.partNumber, newQty)) {
-        alert(`⚠️ Cannot add more! Only ${getCurrentStock(product.partNumber)} units available for ${product.partNumber}`);
-        return;
-      }
       setCart(
         cart.map((item) =>
           item.id === product.id &&
-          item.partNumber.toLowerCase() === product.partNumber.toLowerCase()
+            item.partNumber.toLowerCase() === product.partNumber.toLowerCase()
             ? { ...item, quantity: newQty }
             : item
         )
@@ -140,13 +189,10 @@ export default function OrderPage() {
 
   const updateCartItem = (id, newQty) => {
     if (newQty < 1) return;
-    
-    const cartItem = cart.find(item => item.id === id);
-    if (cartItem && !isInStock(cartItem.partNumber, newQty)) {
-      alert(`⚠️ Out of Stock! Only ${getCurrentStock(cartItem.partNumber)} units available for ${cartItem.partNumber}`);
-      return;
-    }
-    
+
+
+
+
     setCart(
       cart.map((item) => (item.id === id ? { ...item, quantity: newQty } : item))
     );
@@ -180,13 +226,7 @@ export default function OrderPage() {
       return;
     }
 
-    // Final stock check before placing order
-    for (const item of cart) {
-      if (!isInStock(item.partNumber, item.quantity)) {
-        alert(`⚠️ Out of Stock! ${item.partNumber} - Only ${getCurrentStock(item.partNumber)} units available`);
-        return;
-      }
-    }
+
 
     const orderDate = userDetails.date || new Date().toISOString().split("T")[0];
 
@@ -195,9 +235,9 @@ export default function OrderPage() {
         ...userDetails,
         date: orderDate,
       },
-      category: lockedCategory === "material" ? "Fixed & Variable Material" : 
-                lockedCategory === "ppe" ? "PPE's (Personal Protective Equipments)" : 
-                lockedCategory === "new" ? "New Product Request" : "Unknown",
+      category: lockedCategory === "material" ? "Fixed & Variable Material" :
+        lockedCategory === "ppe" ? "PPE's (Personal Protective Equipments)" :
+          lockedCategory === "new" ? "New Product Request" : "Unknown",
       cart: cart.map((item) => ({
         partNumber: item.partNumber,
         description: item.description,
@@ -206,7 +246,7 @@ export default function OrderPage() {
     };
 
     try {
-      const res = await fetch("http://localhost:5000/api/order", {
+      const res = await fetch("/api/order", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(orderPayload),
@@ -224,10 +264,12 @@ export default function OrderPage() {
       console.log("✅ Server response:", data);
 
       if (data.success) {
-        alert("✅ Order placed successfully! Approval email has been sent.");
+        alert("✅ Order placed successfully!");
+        localStorage.setItem("empId", userDetails.empId); // 💾 Save for My Orders page
         setStep(3);
         setCart([]);
         unlockCategory();
+        setTimeout(() => navigate("/order-status"), 2000);
       } else {
         alert("⚠️ Order could not be processed: " + (data.error || "Unknown error"));
       }
@@ -240,14 +282,16 @@ export default function OrderPage() {
   const isUserDetailsValid =
     userDetails.name && userDetails.empId && userDetails.dept && userDetails.shop && userDetails.zone && userDetails.group;
 
-  const materialProducts = products.filter(
-    (p) =>
-      p.category === "Fixed Cost - Material" ||
-      p.category === "Variable Cost - Material"
-  );
-  const ppeProducts = products.filter(
-    (p) => p.category === "PPE's (Personal Protective Equipments)"
-  );
+  // Filter products by category - use flexible matching for category names
+  const materialProducts = products.filter((p) => {
+    const cat = (p.category || "").toLowerCase();
+    return cat.includes("fixed") || cat.includes("variable") || cat.includes("material");
+  });
+
+  const ppeProducts = products.filter((p) => {
+    const cat = (p.category || "").toLowerCase();
+    return cat.includes("ppe") || cat.includes("protective") || cat.includes("safety");
+  });
 
   const handleAddNewProduct = () => {
     if (!newProduct.partNumber || !newProduct.quantity) return;
@@ -289,12 +333,12 @@ export default function OrderPage() {
       <div className={`product-card ${!isStockAvailable ? 'out-of-stock' : ''}`}>
         <div className="product-header">
           <h4>{product.partNumber}</h4>
-          {costPerUnit > 0 && (
-            <span className="product-price">₹{costPerUnit.toFixed(2)}</span>
+          {Number(costPerUnit) > 0 && (
+            <span className="product-price">₹{Number(costPerUnit).toFixed(2)}</span>
           )}
         </div>
         <p className="product-description">{product.description}</p>
-        
+
         <div className="stock-info">
           <span className={`stock-badge ${isStockAvailable ? 'in-stock' : 'out-of-stock'}`}>
             {isStockAvailable ? (
@@ -307,9 +351,9 @@ export default function OrderPage() {
           </span>
         </div>
 
-        {costPerUnit > 0 && quantity > 0 && (
+        {Number(costPerUnit) > 0 && Number(quantity) > 0 && (
           <div className="total-price">
-            Total: ₹{(costPerUnit * quantity).toFixed(2)}
+            Total: ₹{(Number(costPerUnit) * Number(quantity)).toFixed(2)}
           </div>
         )}
 
@@ -317,11 +361,9 @@ export default function OrderPage() {
           <input
             type="number"
             min="1"
-            max={currentStock}
             value={quantity}
-            onChange={(e) => handleQuantityChange(e.target.value)}
+            onChange={(e) => setQuantity(parseInt(e.target.value) || 1)}
             className="qty-input"
-            disabled={!isStockAvailable}
           />
           <button
             onClick={() =>
@@ -330,10 +372,8 @@ export default function OrderPage() {
                 quantity: quantity,
               })
             }
-            disabled={!isStockAvailable || quantity > currentStock}
-            className={!isStockAvailable ? 'disabled-btn' : ''}
           >
-            {isStockAvailable ? 'Add' : 'Out of Stock'}
+            Add
           </button>
         </div>
       </div>
@@ -381,18 +421,31 @@ export default function OrderPage() {
             type="text"
             placeholder="Department"
             value={userDetails.dept}
-            onChange={(e) =>
-              setUserDetails({ ...userDetails, dept: e.target.value })
-            }
+            readOnly
+            style={{ backgroundColor: "#f0f0f0", cursor: "not-allowed" }}
           />
-          <input
-            type="text"
-            placeholder="Shop"
+          <select
             value={userDetails.shop}
             onChange={(e) =>
-              setUserDetails({ ...userDetails, shop: e.target.value })
+              setUserDetails({ ...userDetails, shop: e.target.value, group: "" })
             }
-          />
+            style={{
+              width: "100%",
+              padding: "10px",
+              marginBottom: "10px",
+              marginTop: "9px",
+              border: "1px solid #000000ff",
+              borderRadius: "5px",
+              backgroundColor: "white",
+              color: userDetails.shop ? "black" : "#5a5959ff",
+            }}
+          >
+            <option value="" disabled>
+              Select Shop
+            </option>
+            <option value="Trim & Chassis - Line 1">Trim & Chassis - Line 1</option>
+            <option value="Trim & Chassis - Line 2">Trim & Chassis - Line 2</option>
+          </select>
           <select
             value={userDetails.zone}
             onChange={(e) =>
@@ -427,6 +480,7 @@ export default function OrderPage() {
             <option value="EQ - Body">EQ - Body</option>
             <option value="VQA">VQA</option>
             <option value="Project">Project</option>
+            <option value="Kazen">Kazen</option>
           </select>
 
           <select
@@ -437,23 +491,32 @@ export default function OrderPage() {
             style={{
               width: "100%",
               padding: "10px",
-              marginTop:"10px",
+              marginTop: "10px",
               marginBottom: "10px",
               border: "1px solid #000000ff",
               borderRadius: "5px",
               backgroundColor: "white",
               color: userDetails.group ? "black" : "#5a5959ff",
             }}
+            disabled={!userDetails.shop}
           >
             <option value="" disabled>
-              Select Group
+              {userDetails.shop ? "Select Group" : "Select Shop first"}
             </option>
-            <option value="A">A</option>
-            <option value="B">B</option>
-            <option value="C">C</option>
-            <option value="D">D</option>
-            <option value="E">E</option>
-            <option value="F">F</option>
+            {userDetails.shop.includes("Line 1") && (
+              <>
+                <option value="A">A</option>
+                <option value="B">B</option>
+                <option value="C">C</option>
+              </>
+            )}
+            {userDetails.shop.includes("Line 2") && (
+              <>
+                <option value="D">D</option>
+                <option value="E">E</option>
+                <option value="F">F</option>
+              </>
+            )}
           </select>
 
           <div className="date-input-wrapper">
@@ -475,8 +538,14 @@ export default function OrderPage() {
           </div>
 
           <div className="cart-actions">
-            <button disabled>Back</button>
-            <button disabled={!isUserDetailsValid} onClick={() => setStep(1)}>
+            <button onClick={() => navigate("/order-status")}>Back</button>
+            <button
+              disabled={!isUserDetailsValid}
+              onClick={() => {
+                localStorage.setItem("empId", userDetails.empId); // 💾 Save early
+                setStep(1);
+              }}
+            >
               Next
             </button>
           </div>
@@ -488,19 +557,14 @@ export default function OrderPage() {
         <div className="product-section">
           <div className="page-header">
             <h2 className="page-heading">Material Order Page</h2>
-            {(stockData.length === 0 || costData.length === 0) && (
-              <div className="warning-banner">
-                ⚠️ Stock/Price data not available. Please upload Excel file from Dashboard.
+            {products.length === 0 && (
+              <div className="warning-banner" style={{ backgroundColor: "#dc3545" }}>
+                ⚠️ No products available. Please upload Product Excel from Dashboard first.
               </div>
             )}
           </div>
 
-          {lockedCategory && (
-            <div className="locked-notice">
-              ⚠️ Category Locked: You've selected a category. To change categories,
-              click "Cancel Order" button above.
-            </div>
-          )}
+
 
           {/* Material Products */}
           {isCategoryVisible("material") && (
@@ -671,7 +735,6 @@ export default function OrderPage() {
                     <input
                       type="number"
                       min="1"
-                      max={getCurrentStock(item.partNumber)}
                       value={item.quantity}
                       onChange={(e) =>
                         updateCartItem(item.id, parseInt(e.target.value) || 1)
